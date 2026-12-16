@@ -4389,6 +4389,100 @@ function simAvalGetText(id) {
   clone.querySelectorAll('div,p,li').forEach(function(b){ b.prepend('\n'); });
   return (clone.innerText || clone.textContent || '').replace(/\n{3,}/g,'\n\n').trim();
 }
+// Ler HTML dos contenteditable para o PDF — preserva negrito/sublinhado/itálico
+function simAvalGetHTML(id) {
+  var el = document.getElementById(id);
+  if(!el) return '';
+  return el.innerHTML || '';
+}
+
+// Limpeza leve de caracteres para jsPDF — preserva \n (diferente de sanitize)
+function cleanPdfText(s){
+  var t=(s||'')
+    .replace(/\r\n|\r/g,'\n')
+    .replace(/×/g,'x').replace(/[—–]/g,'-').replace(/→/g,'->').replace(/≤/g,'<=').replace(/≥/g,'>=').replace(/°/g,' gr');
+  return t.replace(/[^\x20-\xFF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u20AC\u201A\u201E\u2026\u2020\u2021\u2030\u2039\u203A\u2018\u2019\u201C\u201D\u2022\u2122\n]/g,'?');
+}
+
+// Desenhar texto rico (b, u, i, br, div, p, span com style) no jsPDF, preservando formatação.
+// Se dryRun===true, não desenha, apenas conta linhas e retorna {nLines, height}.
+// Caso contrário desenha e retorna {y: novaY}.
+function pdfDrawRichText(doc, html, x, y, maxW, lineH, fontSize, dryRun) {
+  if(!html) return dryRun ? {nLines:0, height:0} : {y:y};
+  var tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  // Extrair "runs" de texto com estilo
+  var runs = [];
+  function extract(node, bold, underline, italic) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      var t = cleanPdfText(node.textContent);
+      if (t !== '') runs.push({text: t, bold: bold, underline: underline, italic: italic});
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      var tag = node.tagName.toLowerCase();
+      var b = bold || tag === 'b' || tag === 'strong' || (node.style && node.style.fontWeight && /bold|7[0-9]{2}/.test(node.style.fontWeight));
+      var u = underline || tag === 'u' || (node.style && node.style.textDecoration && /underline/.test(node.style.textDecoration));
+      var it = italic || tag === 'i' || tag === 'em' || (node.style && node.style.fontStyle && /italic/.test(node.style.fontStyle));
+      if (tag === 'br') {
+        runs.push({text: '\n', bold: false, underline: false, italic: false});
+      } else if (tag === 'div' || tag === 'p') {
+        runs.push({text: '\n', bold: false, underline: false, italic: false});
+        for (var c = 0; c < node.childNodes.length; c++) extract(node.childNodes[c], b, u, it);
+        runs.push({text: '\n', bold: false, underline: false, italic: false});
+      } else {
+        for (var c = 0; c < node.childNodes.length; c++) extract(node.childNodes[c], b, u, it);
+      }
+    }
+  }
+  for (var c = 0; c < tmp.childNodes.length; c++) extract(tmp.childNodes[c], false, false, false);
+
+  // Quebrar em linhas respeitando maxW
+  var lines = [];
+  var curLine = [];
+  var curW = 0;
+  for (var i = 0; i < runs.length; i++) {
+    var run = runs[i];
+    if (run.text === '\n') {
+      lines.push(curLine); curLine = []; curW = 0; continue;
+    }
+    var parts = run.text.split(/(\s+)/);
+    for (var p = 0; p < parts.length; p++) {
+      var part = parts[p]; if (!part) continue;
+      var style = (run.bold?'bold':'')+(run.italic?'italic':'') || 'normal';
+      doc.setFont('helvetica', style);
+      doc.setFontSize(fontSize);
+      var w = doc.getTextWidth(part);
+      if (curW + w > maxW && curLine.length > 0) {
+        lines.push(curLine); curLine = []; curW = 0;
+      }
+      curLine.push({text: part, bold: run.bold, underline: run.underline, italic: run.italic});
+      curW += w + doc.getTextWidth(' ');
+    }
+  }
+  if (curLine.length > 0) lines.push(curLine);
+
+  if (dryRun) return {nLines: lines.length, height: lines.length * lineH};
+
+  // Desenhar cada linha
+  var lineY = y;
+  for (var li = 0; li < lines.length; li++) {
+    var lineX = x;
+    for (var ri = 0; ri < lines[li].length; ri++) {
+      var seg = lines[li][ri];
+      var style = (seg.bold?'bold':'')+(seg.italic?'italic':'') || 'normal';
+      doc.setFont('helvetica', style);
+      doc.setFontSize(fontSize);
+      doc.text(seg.text, lineX, lineY);
+      var w = doc.getTextWidth(seg.text) + doc.getTextWidth(' ');
+      if (seg.underline) {
+        doc.setLineWidth(0.3);
+        doc.line(lineX, lineY + 0.5, lineX + w - doc.getTextWidth(' '), lineY + 0.5);
+      }
+      lineX += w;
+    }
+    lineY += lineH;
+  }
+  return {y: lineY};
+}
 // Limpar campos avaliação global
 function simLimparAvalGlobal(){
   _simAvalIds.forEach(function(id){ var e=document.getElementById(id); if(e) e.innerHTML=''; });
@@ -4428,8 +4522,7 @@ document.addEventListener('DOMContentLoaded', function(){
     el.addEventListener('keydown', function(e){
       if(e.key === 'Enter'){
         e.preventDefault();
-        // Inserir nova linha com bullet
-        document.execCommand('insertHTML', false, '<br>• ');
+        document.execCommand('insertHTML', false, '<br>');
       }
     });
   });
@@ -4599,30 +4692,25 @@ function gerarPDFSimulacro() {
     y += 9;
 
     // Texto introdutório (se existir)
-    var simIntro = sanitize(simIntroGetText());
-    if(simIntro) {
+    var simIntroHtml = simAvalGetHTML('sim-texto-intro');
+    var introTxtOnly = simIntroHtml.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();
+    if(introTxtOnly) {
       var padH = 7, padLeft = 10, barW = 3;
       var textX = M + barW + padLeft;
-      var introTextW = CW - barW - padLeft - 2;  // usar quase toda a largura da caixa
-      doc.setFont('helvetica','italic'); doc.setFontSize(9.5); doc.setTextColor(30,40,80);
-      var introLines = doc.splitTextToSize(simIntro, introTextW);
-      var lineH = 6.2;
-      var introH = introLines.length * lineH + padH * 2;
+      var introTextW = CW - barW - padLeft - 2;
+      var introFontSize = 9.5;
+      var introLineH = 6.2;
+      // Dry run para calcular altura
+      var dry = pdfDrawRichText(doc, simIntroHtml, textX, y, introTextW, introLineH, introFontSize, true);
+      var introH = dry.height + padH * 2;
       chk(introH + 4);
       doc.setFillColor(245,247,252); doc.roundedRect(M,y,CW,introH,3,3,'F');
       doc.setDrawColor(190,205,235); doc.roundedRect(M,y,CW,introH,3,3,'S');
       // Barra decorativa vermelha à esquerda
       doc.setFillColor(180,30,30); doc.roundedRect(M,y,barW,introH,1,1,'F');
-      // Texto justificado — última linha alinhada à esquerda
-      var textStartY = y + padH + lineH * 0.75;
-      introLines.forEach(function(line, i) {
-        var isLast = (i === introLines.length - 1);
-        if(isLast) {
-          doc.text(line, textX, textStartY + i*lineH, {align:'left', maxWidth: introTextW});
-        } else {
-          doc.text(line, textX, textStartY + i*lineH, {align:'justify', maxWidth: introTextW});
-        }
-      });
+      doc.setFont('helvetica','italic'); doc.setFontSize(introFontSize); doc.setTextColor(30,40,80);
+      var textStartY = y + padH + introLineH * 0.75;
+      pdfDrawRichText(doc, simIntroHtml, textX, textStartY, introTextW, introLineH, introFontSize, false);
       y += introH + 5;
     }
 
@@ -4769,29 +4857,26 @@ function gerarPDFSimulacro() {
       ['Recomendações / Ações de Melhoria','sim-recomendacoes',[79,142,247]],
     ];
     avals.forEach(function(av){
-      var rawTxt = simAvalGetText(av[1]); if(!rawTxt) return;
-      // Separar por linhas e garantir bullet em cada uma
-      var bulletLines = rawTxt.split('\n').map(function(l){ l=l.trim(); if(!l) return null; return (l[0]==='•'?'':'• ')+l; }).filter(Boolean);
+      var rawHtml = simAvalGetHTML(av[1]);
+      // Só avançar se houver texto real (ignorar tags HTML vazias / apenas <br>)
+      var txtOnly = rawHtml.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();
+      if(!txtOnly) return;
       var lineH = 5.5;
       var bMargin = 4;
       var bTextW = CW - bMargin*2 - 6;
-      var allWrapped = [];
-      bulletLines.forEach(function(bl){
-        var wrapped = doc.splitTextToSize(bl, bTextW);
-        // indent continuação
-        wrapped.forEach(function(wl,wi){ allWrapped.push(wi===0 ? wl : '   '+wl); });
-      });
-      var h = Math.max(12, allWrapped.length * lineH + 8);
+      var avalFontSize = 8.5;
+      // Dry run para calcular altura
+      var dry = pdfDrawRichText(doc, rawHtml, M+bMargin+2, y, bTextW, lineH, avalFontSize, true);
+      var h = Math.max(12, dry.height + 8);
       chk(h+14);
       doc.setFillColor(av[2][0],av[2][1],av[2][2]); doc.roundedRect(M,y,CW,8,2,2,'F');
       doc.setFont('helvetica','bold'); doc.setFontSize(9); doc.setTextColor(255,255,255);
       doc.text(av[0], M+4, y+5.5); y+=10;
       doc.setFillColor(250,251,253); doc.roundedRect(M,y,CW,h,3,3,'F');
       doc.setDrawColor(210,215,230); doc.roundedRect(M,y,CW,h,3,3,'S');
-      doc.setFont('helvetica','normal'); doc.setFontSize(8.5); doc.setTextColor(40,50,70);
-      allWrapped.forEach(function(line,li){
-        doc.text(line, M+bMargin+2, y+6+li*lineH);
-      });
+      doc.setFont('helvetica','normal'); doc.setFontSize(avalFontSize); doc.setTextColor(40,50,70);
+      var textStartY = y + 6;
+      pdfDrawRichText(doc, rawHtml, M+bMargin+2, textStartY, bTextW, lineH, avalFontSize, false);
       y+=h+6;
     });
 
@@ -4804,65 +4889,27 @@ function gerarPDFSimulacro() {
       doc.setFillColor(cc[0],cc[1],cc[2]); doc.roundedRect(M,y,CW,14,4,4,'F');
       doc.setFont('helvetica','bold'); doc.setFontSize(14); doc.setTextColor(255,255,255);
       doc.text('CLASSIFICAÇÃO: '+(cLabels[simClassif]||simClassif.toUpperCase()), PW/2, y+9.5, {align:'center'}); y+=18;
-      // Ler campo contenteditable preservando quebras de linha
-      var notaEl = document.getElementById('sim-classif-texto');
-      var notaRaw = notaEl ? (notaEl.innerText || notaEl.textContent || '') : '';
-      notaRaw = notaRaw.replace(/\r\n/g,'\n').replace(/\r/g,'\n').trim();
-      if(notaRaw){
-        // Coordenadas absolutas — independentes de qualquer estado herdado
+      // Ler campo contenteditable preservando quebras de linha e formatação
+      var notaHtml = simAvalGetHTML('sim-classif-texto');
+      var notaTxtOnly = notaHtml.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();
+      if(notaTxtOnly){
         var nBarW   = 3;
         var nPadL   = 10;
         var nPadV   = 7;
-        var nX      = M + nBarW + nPadL;           // início do texto (absoluto)
-        var nXend   = PW - M - 2;                  // fim do texto (absoluto)
-        var nW      = nXend - nX;                  // largura real disponível
         var nLineH  = 6.2;
-        // Forçar estado limpo antes de splitTextToSize
-        doc.setFont('helvetica','normal');
-        doc.setFontSize(9.5);
-        doc.setTextColor(40,50,75);
-        // Wrap por parágrafos
-        var nParas = notaRaw.split('\n');
-        var nLines = [];
-        nParas.forEach(function(para){
-          para = para.trim();
-          if(!para){ nLines.push(null); return; }
-          var wrapped = doc.splitTextToSize(para, nW);
-          wrapped.forEach(function(l,li){ nLines.push({t:l, last: li===wrapped.length-1}); });
-        });
-        while(nLines.length && nLines[0]===null) nLines.shift();
-        while(nLines.length && nLines[nLines.length-1]===null) nLines.pop();
-        var nH = nLines.length * nLineH + nPadV * 2;
+        var nX      = M + nBarW + nPadL;
+        var nW      = CW - nBarW - nPadL - 2;
+        var notaFontSize = 9.5;
+        // Dry run para calcular altura
+        var dry = pdfDrawRichText(doc, notaHtml, nX, y + nPadV + nLineH*0.75, nW, nLineH, notaFontSize, true);
+        var nH = dry.height + nPadV * 2;
         chk(nH + 8);
         doc.setFillColor(252,252,254); doc.roundedRect(M,y,CW,nH,3,3,'F');
         doc.setDrawColor(220,225,238); doc.roundedRect(M,y,CW,nH,3,3,'S');
         doc.setFillColor(cc[0],cc[1],cc[2]); doc.roundedRect(M,y,nBarW,nH,1,1,'F');
-        doc.setFont('helvetica','normal'); doc.setFontSize(9.5); doc.setTextColor(40,50,75);
+        doc.setFont('helvetica','normal'); doc.setFontSize(notaFontSize); doc.setTextColor(40,50,75);
         var nY0 = y + nPadV + nLineH * 0.75;
-        var ni = 0;
-        nLines.forEach(function(line){
-          if(line===null){ ni++; return; }
-          var ly = nY0 + ni * nLineH;
-          if(line.last){
-            doc.text(sanitize(line.t), nX, ly);
-          } else {
-            // justificar manualmente: calcular espaços extras
-            var words = line.t.split(' ').filter(function(w){ return w.length>0; });
-            if(words.length <= 1){
-              doc.text(sanitize(line.t), nX, ly);
-            } else {
-              var lineW = doc.getTextWidth(line.t.replace(/\s+/g,' ').trim());
-              var totalSpace = nW - lineW + doc.getTextWidth(Array(words.length).join(' '));
-              var spaceW = totalSpace / (words.length - 1);
-              var cx = nX;
-              words.forEach(function(word, wi){
-                doc.text(sanitize(word), cx, ly);
-                if(wi < words.length-1) cx += doc.getTextWidth(word) + spaceW;
-              });
-            }
-          }
-          ni++;
-        });
+        pdfDrawRichText(doc, notaHtml, nX, nY0, nW, nLineH, notaFontSize, false);
         y += nH + 6;
       }
     }
@@ -5052,7 +5099,7 @@ var ABA_NUMS = {
 function _recolherEstado(aba) {
   var estado = { _aba: aba, _app: 'SST-Perspectivacontece', _v: 3, _ts: Date.now() };
   var campos = (ABA_CAMPOS[aba]||[]).concat(ABA_NUMS[aba]||[]);
-  campos.forEach(function(id) { var el=document.getElementById(id); if(!el) return; estado[id]=(el.contentEditable==='true')?(el.innerText||''):el.value; });
+  campos.forEach(function(id) { var el=document.getElementById(id); if(!el) return; estado[id]=(el.contentEditable==='true')?(el.innerHTML||''):el.value; });
   (ABA_SELECTS[aba]||[]).forEach(function(id) { var el=document.getElementById(id); if(el) estado[id]=el.value; });
   if(aba==='altura')   estado._altState  = JSON.parse(JSON.stringify(altState));
   if(aba==='dl50')     estado._dl50State = JSON.parse(JSON.stringify(dl50State));
@@ -5078,7 +5125,7 @@ function _recolherEstado(aba) {
 
 function _aplicarEstado(aba, estado) {
   var campos=(ABA_CAMPOS[aba]||[]).concat(ABA_NUMS[aba]||[]);
-  campos.forEach(function(id){ var el=document.getElementById(id); if(!el||estado[id]===undefined) return; if(el.contentEditable==='true') el.innerText=estado[id]; else el.value=estado[id]; });
+  campos.forEach(function(id){ var el=document.getElementById(id); if(!el||estado[id]===undefined) return; if(el.contentEditable==='true') el.innerHTML=estado[id]; else el.value=estado[id]; });
   (ABA_SELECTS[aba]||[]).forEach(function(id){ var el=document.getElementById(id); if(el&&estado[id]!==undefined) el.value=estado[id]; });
   ['cab-empresa','cab-dept','cab-titulo','cab-ref','cab-data','cab-hora','cab-notas','cab-tsst'].forEach(function(id){
     var el=document.getElementById(id); if(el&&estado['_cab_'+id]!==undefined) el.value=estado['_cab_'+id];
@@ -5100,19 +5147,27 @@ function _aplicarEstado(aba, estado) {
     // Restaurar editor rico de intro
     if(estado['sim-texto-intro']!==undefined){
       var introEl=document.getElementById('sim-texto-intro');
-      if(introEl && introEl.contentEditable==='true') introEl.innerText=estado['sim-texto-intro'];
+      if(introEl && introEl.contentEditable==='true') introEl.innerHTML=estado['sim-texto-intro'];
     }
     // Restaurar campos de avaliação global (contenteditable)
     ['sim-positivos','sim-nao-conformidades','sim-riscos-obs','sim-recomendacoes','sim-classif-texto'].forEach(function(id){
       var el=document.getElementById(id);
-      if(el && estado[id]!==undefined) el.innerText=estado[id];
+      if(el && estado[id]!==undefined) el.innerHTML=estado[id];
     });
     if(estado._simState){
-      simState=estado._simState; simInit();
+      var savedState=estado._simState;
+      simInit(); // re-render secções (recria botões e limpa simState)
+      simState=savedState; // restaurar respostas guardadas
       Object.keys(simState).forEach(function(id){
         var resp=simState[id]&&simState[id].resp; if(!resp) return;
-        ['c','nc','na'].forEach(function(r){ var btn=document.querySelector('[data-id="'+id+'"][data-resp="'+r+'"]'); if(btn) btn.classList.toggle('active',r===resp); });
+        ['c','nc','na'].forEach(function(r){
+          var btn=document.getElementById('simb-'+id+'-'+r);
+          if(btn) btn.classList.toggle('active',r===resp);
+        });
+        var oi=document.getElementById('simobs-'+id);
+        if(oi && simState[id].obs) oi.value=simState[id].obs;
       });
+      simUpdateStats();
     }
     if(estado._simClassif!==undefined){ simClassif=estado._simClassif; simClassifManual=estado._simClassifManual||false; simAutoClassif(); }
     if(estado._simPhotos){ simPhotos=estado._simPhotos; simRenderPhotoGrid(); }
