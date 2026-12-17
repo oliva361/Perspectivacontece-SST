@@ -609,6 +609,7 @@ input[type=range]::-webkit-slider-thumb {
 .sim-r-btn:active { transform:scale(.9); }
 .sim-r-btn.r-c  { background:rgba(34,197,94,.18); border-color:var(--low); color:var(--low); }
 .sim-r-btn.r-nc { background:rgba(239,68,68,.18); border-color:var(--high); color:var(--high); }
+.sim-r-btn.r-cf { background:rgba(251,191,36,.18); border-color:#f59e0b; color:#f59e0b; }
 .sim-r-btn.r-na { background:rgba(122,127,154,.18); border-color:var(--muted); color:var(--muted); }
 
 .sim-obs-inp { width:100%; background:var(--input-bg); border:1px solid var(--border); border-radius:7px; color:var(--text); font-family:inherit; font-size:16px; padding:6px 8px; outline:none; transition:border-color .2s; }
@@ -634,8 +635,10 @@ input[type=range]::-webkit-slider-thumb {
 }
 .sim-classif-btn:active { transform:scale(.96); }
 .sim-classif-btn.selected { opacity:1; transform:scale(1.02); box-shadow:0 4px 12px rgba(0,0,0,.25); }
-.sim-cb-mb   { background:rgba(34,197,94,.15); border-color:var(--low); color:var(--low); }
-.sim-cb-mb.selected   { background:var(--low); color:#fff; }
+.sim-cb-mb   { background:rgba(6, 95, 70,.15); border-color:#065f46; color:#065f46; }
+.sim-cb-mb.selected   { background:#065f46; color:#fff; }
+.sim-cb-bom  { background:rgba(74, 222, 128,.15); border-color:#4ade80; color:#4ade80; }
+.sim-cb-bom.selected  { background:#4ade80; color:#fff; }
 .sim-cb-adeq { background:rgba(79,142,247,.12); border-color:var(--accent); color:var(--accent); }
 .sim-cb-adeq.selected { background:var(--accent); color:#fff; }
 .sim-cb-mel  { background:rgba(245,158,11,.15); border-color:var(--med); color:var(--med); }
@@ -644,7 +647,8 @@ input[type=range]::-webkit-slider-thumb {
 .sim-cb-ins.selected  { background:var(--high); color:#fff; }
 /* Auto-suggestion badge */
 .sim-auto-badge { display:inline-block; padding:3px 10px; border-radius:100px; font-size:11px; font-weight:600; margin-bottom:8px; }
-.sim-auto-mb   { background:rgba(34,197,94,.15); color:var(--low); }
+.sim-auto-mb   { background:rgba(6, 95, 70,.15); color:#065f46; }
+.sim-auto-bom  { background:rgba(74, 222, 128,.15); color:#4ade80; }
 .sim-auto-adeq { background:rgba(79,142,247,.12); color:var(--accent); }
 .sim-auto-mel  { background:rgba(245,158,11,.15); color:var(--med); }
 .sim-auto-ins  { background:rgba(239,68,68,.15); color:var(--high); }
@@ -2240,6 +2244,7 @@ input[type=range]::-webkit-slider-thumb {
     <div id="sim-auto-sugestao" style="margin-bottom:10px"></div>
     <div class="sim-classif-wrap">
       <button class="sim-classif-btn sim-cb-mb"   onclick="simSetClassif('muito_bom',this)">✅ Muito Bom</button>
+      <button class="sim-classif-btn sim-cb-bom"  onclick="simSetClassif('bom',this)">🟨 Bom</button>
       <button class="sim-classif-btn sim-cb-adeq" onclick="simSetClassif('adequado',this)">👍 Adequado</button>
       <button class="sim-classif-btn sim-cb-mel"  onclick="simSetClassif('necessita_melhorias',this)">⚠️ Necessita Melhorias</button>
       <button class="sim-classif-btn sim-cb-ins"  onclick="simSetClassif('insuficiente',this)">❌ Insuficiente</button>
@@ -4271,6 +4276,7 @@ function simInit() {
       var td0 = document.createElement('td'); td0.textContent = item.q;
       var tdC  = document.createElement('td');
       var tdNC = document.createElement('td');
+      var tdCF = document.createElement('td');
       var tdNA = document.createElement('td');
       var tdOb = document.createElement('td');
 
@@ -4284,6 +4290,7 @@ function simInit() {
       }
       tdC.appendChild(mkBtn('c','C',''));
       tdNC.appendChild(mkBtn('nc','NC',''));
+      tdCF.appendChild(mkBtn('cf','CF',''));
       tdNA.appendChild(mkBtn('na','N/A',''));
 
       var obsInp = document.createElement('input');
@@ -4292,7 +4299,7 @@ function simInit() {
       obsInp.oninput = (function(id){ return function(){ simState[id].obs = this.value; }; })(item.id);
       tdOb.appendChild(obsInp);
 
-      tr.appendChild(td0); tr.appendChild(tdC); tr.appendChild(tdNC); tr.appendChild(tdNA); tr.appendChild(tdOb);
+      tr.appendChild(td0); tr.appendChild(tdC); tr.appendChild(tdNC); tr.appendChild(tdCF); tr.appendChild(tdNA); tr.appendChild(tdOb);
       tbody.appendChild(tr);
     });
   });
@@ -4303,7 +4310,7 @@ function simInit() {
 function simSetResp(id, resp) {
   if (!simState[id]) return;
   simState[id].resp = (simState[id].resp === resp) ? null : resp;
-  ['c','nc','na'].forEach(function(r) {
+  ['c','nc','cf','na'].forEach(function(r) {
     var btn = document.getElementById('simb-' + id + '-' + r);
     if (!btn) return;
     btn.className = 'sim-r-btn';
@@ -4316,15 +4323,15 @@ function simSetResp(id, resp) {
 function simUpdateStats() {
   var allItems = [];
   Object.keys(SIM_SECTIONS).forEach(function(k){ SIM_SECTIONS[k].forEach(function(i){ allItems.push(i); }); });
-  var c=0, nc=0, na=0, pend=0;
+  var c=0, nc=0, cf=0, na=0, pend=0;
   allItems.forEach(function(item) {
     var r = simState[item.id] ? simState[item.id].resp : null;
-    if(r==='c') c++; else if(r==='nc') nc++; else if(r==='na') na++; else pend++;
+    if(r==='c') c++; else if(r==='nc') nc++; else if(r==='cf') cf++; else if(r==='na') na++; else pend++;
   });
-  var answered = c+nc+na, total = allItems.length;
+  var answered = c+nc+cf+na, total = allItems.length;
   var pct = (c+nc)>0 ? Math.round(c/(c+nc)*100) : 0;
   function setEl(id,v){ var e=document.getElementById(id); if(e) e.textContent=v; }
-  setEl('sim-n-c',c); setEl('sim-n-nc',nc); setEl('sim-n-na',na); setEl('sim-n-pend',pend);
+  setEl('sim-n-c',c); setEl('sim-n-nc',nc); setEl('sim-n-cf',cf); setEl('sim-n-na',na); setEl('sim-n-pend',pend);
   var pctEl = document.getElementById('sim-pct-lbl');
   if(pctEl) pctEl.textContent = (c+nc)>0 ? pct+'% conformidade ('+answered+'/'+total+')' : answered+'/'+total+' respondidos';
 }
@@ -4341,6 +4348,7 @@ function simAutoClassif() {
   var pct = Math.round(c/(c+nc)*100);
   var sugg, cls, label;
   if     (pct>=90){ sugg='muito_bom';          cls='sim-auto-mb';   label='Sugestão: Muito Bom ('+pct+'% conforme)'; }
+  else if(pct>=85){ sugg='bom';                cls='sim-auto-bom';  label='Sugestão: Bom ('+pct+'% conforme)'; }
   else if(pct>=75){ sugg='adequado';            cls='sim-auto-adeq'; label='Sugestão: Adequado ('+pct+'% conforme)'; }
   else if(pct>=50){ sugg='necessita_melhorias'; cls='sim-auto-mel';  label='Sugestão: Necessita Melhorias ('+pct+'% conforme)'; }
   else            { sugg='insuficiente';         cls='sim-auto-ins';  label='Sugestão: Insuficiente ('+pct+'% conforme)'; }
@@ -4348,7 +4356,7 @@ function simAutoClassif() {
   if(badge) badge.innerHTML = '<span class="sim-auto-badge '+cls+'">'+label+' — pode alterar abaixo</span>';
   if(!simClassifManual) {
     simClassif = sugg;
-    var map = {muito_bom:'sim-cb-mb', adequado:'sim-cb-adeq', necessita_melhorias:'sim-cb-mel', insuficiente:'sim-cb-ins'};
+    var map = {muito_bom:'sim-cb-mb', bom:'sim-cb-bom', adequado:'sim-cb-adeq', necessita_melhorias:'sim-cb-mel', insuficiente:'sim-cb-ins'};
     document.querySelectorAll('.sim-classif-btn').forEach(function(b){ b.classList.remove('selected'); });
     document.querySelectorAll('.sim-classif-btn').forEach(function(b){
       if(b.classList.contains(map[sugg])) b.classList.add('selected');
@@ -4556,7 +4564,7 @@ function simLimparSec(secKey) {
   var items = SIM_SECTIONS[secKey]; if(!items) return;
   items.forEach(function(item) {
     simState[item.id] = { resp:null, obs:'' };
-    ['c','nc','na'].forEach(function(r){ var b=document.getElementById('simb-'+item.id+'-'+r); if(b) b.className='sim-r-btn'; });
+    ['c','nc','cf','na'].forEach(function(r){ var b=document.getElementById('simb-'+item.id+'-'+r); if(b) b.className='sim-r-btn'; });
     var oi=document.getElementById('simobs-'+item.id); if(oi) oi.value='';
   });
   simUpdateStats(); if(!simClassifManual) simAutoClassif();
@@ -4808,9 +4816,10 @@ function gerarPDFSimulacro() {
       doc.setFillColor(235,238,248); doc.rect(M,y,CW,6,'F');
       doc.setFont('helvetica','bold'); doc.setFontSize(7.5); doc.setTextColor(50,60,100);
       doc.text('Critério',M+2,y+4);
-      doc.text('C',M+CW*0.62,y+4,{align:'center'});
-      doc.text('NC',M+CW*0.71,y+4,{align:'center'});
-      doc.text('N/A',M+CW*0.80,y+4,{align:'center'});
+      doc.text('C',M+CW*0.58,y+4,{align:'center'});
+      doc.text('NC',M+CW*0.67,y+4,{align:'center'});
+      doc.text('CF',M+CW*0.74,y+4,{align:'center'});
+      doc.text('N/A',M+CW*0.82,y+4,{align:'center'});
       doc.text('Observações',M+CW*0.84,y+4);
       y+=7;
 
@@ -4823,7 +4832,7 @@ function gerarPDFSimulacro() {
         doc.text(qL, M+2, y+5);
         var resp = simState[item.id] ? simState[item.id].resp : null;
         var obs  = simState[item.id] ? (simState[item.id].obs||'') : '';
-        var boxes=[[0.60,[34,197,94],'c'],[0.69,[239,68,68],'nc'],[0.78,[120,130,154],'na']];
+        var boxes=[[0.58,[34,197,94],'c'],[0.67,[239,68,68],'nc'],[0.74,[251,191,36],'cf'],[0.82,[120,130,154],'na']];
         boxes.forEach(function(b){
           var bxX=M+CW*b[0];
           if(resp===b[2]){ doc.setFillColor(b[1][0],b[1][1],b[1][2]); doc.roundedRect(bxX,y+1.5,4.5,4,1,1,'F'); }
@@ -4882,8 +4891,8 @@ function gerarPDFSimulacro() {
 
     // Classificação
     if(simClassif) {
-      var cLabels={muito_bom:'MUITO BOM',adequado:'ADEQUADO',necessita_melhorias:'NECESSITA MELHORIAS',insuficiente:'INSUFICIENTE'};
-      var cColors={muito_bom:[34,197,94],adequado:[79,142,247],necessita_melhorias:[245,158,11],insuficiente:[239,68,68]};
+      var cLabels={muito_bom:'MUITO BOM',bom:'BOM',adequado:'ADEQUADO',necessita_melhorias:'NECESSITA MELHORIAS',insuficiente:'INSUFICIENTE'};
+      var cColors={muito_bom:[6,95,70],bom:[74,222,128],adequado:[79,142,247],necessita_melhorias:[245,158,11],insuficiente:[239,68,68]};
       var cc=cColors[simClassif]||[100,100,100];
       chk(30);
       doc.setFillColor(cc[0],cc[1],cc[2]); doc.roundedRect(M,y,CW,14,4,4,'F');
@@ -5160,7 +5169,7 @@ function _aplicarEstado(aba, estado) {
       simState=savedState; // restaurar respostas guardadas
       Object.keys(simState).forEach(function(id){
         var resp=simState[id]&&simState[id].resp; if(!resp) return;
-        ['c','nc','na'].forEach(function(r){
+        ['c','nc','cf','na'].forEach(function(r){
           var btn=document.getElementById('simb-'+id+'-'+r);
           if(btn) btn.classList.toggle('active',r===resp);
         });
